@@ -116,7 +116,8 @@ outer arc fills clockwise from 12 o'clock with the used percentage of the accoun
 weekly), and the inner pie with that of its shortest window (for example 5 hours); with a single window both show
 it. When either window reaches 100% (or is reported exhausted), the gauge becomes a solid filled circle. Values are
 rounded to 2%, any use shows at least one step, and only 100% is full. The gauge images are generated
-once in `~/.cache/scriptoza/agent-accounts/`. Accounts with errors, stale data, or disabled checks are dimmed. A pulsing yellow ring
+once in `~/.cache/scriptoza/agent-accounts/`. Disabled accounts are hidden from the bar, hover preview, and panel.
+Accounts with errors or stale data are dimmed. A pulsing yellow ring
 means the service cannot be reached (for example HTTP 401 behind Pangolin authentication); a pulsing red ring means
 its health check fails.
 

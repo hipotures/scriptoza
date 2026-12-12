@@ -1,7 +1,7 @@
 --!nonstrict
 -- Bar indicator: one gauge per shown account; the outer arc shows the used percentage of its
 -- longest window and the inner pie that of its shortest, both filled clockwise, collapsing to a
--- solid disc when either window is exhausted. Accounts with stale data, errors or disabled checks
+-- solid disc when either window is exhausted. Accounts with stale data or errors
 -- are dimmed. A pulsing yellow ring means the service cannot be reached; a pulsing red ring means
 -- its health check fails.
 

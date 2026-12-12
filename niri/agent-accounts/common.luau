@@ -258,11 +258,11 @@ function M.windowsUsed(profile, config)
   return longest, shortest
 end
 
--- Profiles filtered by the free toggle and sorted by the configured order (unknown ones keep API order).
+-- Active profiles filtered by the free toggle and sorted by the configured order (unknown ones keep API order).
 function M.visibleProfiles(profiles, config)
   local out = {}
   for index, profile in ipairs(profiles or {}) do
-    if type(profile) == "table" and not profile.deleting and (config.showFree or not M.isFree(profile)) then
+    if type(profile) == "table" and profile.enabled ~= false and not profile.deleting and (config.showFree or not M.isFree(profile)) then
       table.insert(out, { profile = profile, index = index })
     end
   end
