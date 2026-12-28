@@ -1,7 +1,7 @@
 {
   "manifest_version": 2,
   "name": "Gemini Model Guard",
-  "version": "2.3",
+  "version": "2.4",
   "description": "Passively monitors Gemini model and thinking level without stealing focus, reports drift or limits, and provides one-click restore.",
   "browser_action": {
     "default_title": "Gemini Model Guard",

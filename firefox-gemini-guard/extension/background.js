@@ -11,7 +11,7 @@ const DEFAULT_SETTINGS = {
   autoRevert: false,
   targetModel: "",
   targetThinkingLevel: "",
-  showToast: true,
+  showToast: false,
   showNotifications: false,
   modelAliases: {},
   modeIdMap: {
@@ -50,9 +50,11 @@ const THINKING_CODE_TO_LABEL = {
 const THINKING_FIELD_NUMBER = 265;
 const THINKING_FIELD_INDEX = 264;
 
+const ICON_FLASH_MS = 10000;
 const recentEventTimestamps = new Map();
 let lastRequestInfo = null;
 let lastThinkingInfo = null;
+let iconResetTimer = null;
 
 function normalize(value) {
   return String(value || "").replace(/\s+/g, " ").trim().toLowerCase();
@@ -105,11 +107,8 @@ function uniqueSorted(existing, additions) {
 }
 
 function severityForEvent(type) {
-  if (type === "blocked" || type === "error" || type === "drift") {
+  if (type === "blocked" || type === "error" || type === "drift" || type === "reverted") {
     return "alert";
-  }
-  if (type === "reverted") {
-    return "warn";
   }
   return "none";
 }
@@ -119,7 +118,7 @@ function higherSeverity(current, next) {
   return (rank[next] || 0) > (rank[current] || 0) ? next : current;
 }
 
-async function updateBadge(settings, unreadCount, unreadSeverity) {
+async function updateBadge(settings, _unreadCount, _unreadSeverity) {
   if (!settings.enabled) {
     await browser.browserAction.setIcon({ path: ICON_PAUSED });
     await browser.browserAction.setBadgeText({ text: "OFF" });
@@ -127,16 +126,29 @@ async function updateBadge(settings, unreadCount, unreadSeverity) {
     return;
   }
 
-  if (unreadCount > 0) {
-    const isAlert = unreadSeverity === "alert";
-    await browser.browserAction.setIcon({ path: isAlert ? ICON_ALERT : ICON_NORMAL });
-    await browser.browserAction.setBadgeText({ text: unreadCount > 99 ? "99+" : String(unreadCount) });
-    await browser.browserAction.setBadgeBackgroundColor({ color: isAlert ? "#d93025" : "#e37400" });
-    return;
-  }
-
-  await browser.browserAction.setIcon({ path: ICON_NORMAL });
   await browser.browserAction.setBadgeText({ text: "" });
+  if (!iconResetTimer) {
+    await browser.browserAction.setIcon({ path: ICON_NORMAL });
+  }
+}
+
+async function flashAlertIcon(settings) {
+  if (iconResetTimer) {
+    clearTimeout(iconResetTimer);
+    iconResetTimer = null;
+  }
+  await browser.browserAction.setBadgeText({ text: "" });
+  await browser.browserAction.setIcon({ path: ICON_ALERT });
+  iconResetTimer = setTimeout(async () => {
+    iconResetTimer = null;
+    try {
+      const state = await getState();
+      await browser.browserAction.setIcon({ path: state.settings.enabled ? ICON_NORMAL : ICON_PAUSED });
+      await browser.browserAction.setBadgeText({ text: state.settings.enabled ? "" : "OFF" });
+    } catch (_error) {
+      await browser.browserAction.setIcon({ path: settings.enabled ? ICON_NORMAL : ICON_PAUSED });
+    }
+  }, ICON_FLASH_MS);
 }
 
 async function broadcastToGeminiTabs(message) {
@@ -231,7 +243,9 @@ async function handleReportEvent(rawEvent) {
   const unreadSeverity = higherSeverity(state.unreadSeverity, eventSeverity);
 
   await browser.storage.local.set({ events, unreadCount, unreadSeverity });
-  await updateBadge(state.settings, unreadCount, unreadSeverity);
+  if (eventSeverity !== "none") {
+    await flashAlertIcon(state.settings);
+  }
 
   if (state.settings.showNotifications && eventSeverity !== "none") {
     try {
@@ -467,25 +481,41 @@ async function handleOutgoingGeminiRequest(details) {
         state.settings.targetThinkingLevel &&
         normalize(thinking.label) !== normalize(state.settings.targetThinkingLevel)
       ) {
-        const eventResult = await handleReportEvent({
-          type: "drift",
-          field: "thinkingLevel",
-          expected: state.settings.targetThinkingLevel,
-          actual: thinking.label,
-          detail: `Detected in L5adhe RPC (field 265 = ${thinking.code}).`,
-          urlPath: url.pathname
-        });
-        if (eventResult.ok && !eventResult.deduplicated && typeof details.tabId === "number" && details.tabId >= 0) {
-          try {
-            await browser.tabs.sendMessage(details.tabId, {
-              type: state.settings.autoRevert ? "autoRevertDrift" : "showDriftToast",
-              field: "thinkingLevel",
-              expected: state.settings.targetThinkingLevel,
-              actual: thinking.label,
-              detail: `L5adhe field 265 = ${thinking.code}`
-            });
-          } catch (_error) {
-            // Tab may not have the listener ready.
+        if (state.settings.autoRevert) {
+          if (typeof details.tabId === "number" && details.tabId >= 0) {
+            try {
+              await browser.tabs.sendMessage(details.tabId, {
+                type: "autoRevertDrift",
+                field: "thinkingLevel",
+                expected: state.settings.targetThinkingLevel,
+                actual: thinking.label,
+                detail: `L5adhe field 265 = ${thinking.code}`
+              });
+            } catch (_error) {
+              // Tab may not have the listener ready.
+            }
+          }
+        } else {
+          const eventResult = await handleReportEvent({
+            type: "drift",
+            field: "thinkingLevel",
+            expected: state.settings.targetThinkingLevel,
+            actual: thinking.label,
+            detail: `Detected in L5adhe RPC (field 265 = ${thinking.code}).`,
+            urlPath: url.pathname
+          });
+          if (eventResult.ok && !eventResult.deduplicated && typeof details.tabId === "number" && details.tabId >= 0) {
+            try {
+              await browser.tabs.sendMessage(details.tabId, {
+                type: "showDriftToast",
+                field: "thinkingLevel",
+                expected: state.settings.targetThinkingLevel,
+                actual: thinking.label,
+                detail: `L5adhe field 265 = ${thinking.code}`
+              });
+            } catch (_error) {
+              // Tab may not have the listener ready.
+            }
           }
         }
       }
@@ -513,6 +543,22 @@ async function handleOutgoingGeminiRequest(details) {
     state.settings.targetModel &&
     !modelMatchesSettings(state.settings, state.settings.targetModel, observedLabel, observedModeId)
   ) {
+    if (state.settings.autoRevert) {
+      if (typeof details.tabId === "number" && details.tabId >= 0) {
+        try {
+          await browser.tabs.sendMessage(details.tabId, {
+            type: "autoRevertDrift",
+            field: "model",
+            expected: state.settings.targetModel,
+            actual: observedLabel,
+            detail: `Sent in ${url.pathname}`
+          });
+        } catch (_error) {
+          // Tab may not have the listener ready.
+        }
+      }
+      return;
+    }
     const eventResult = await handleReportEvent({
       type: "drift",
       field: "model",
@@ -524,7 +570,7 @@ async function handleOutgoingGeminiRequest(details) {
     if (eventResult.ok && !eventResult.deduplicated && typeof details.tabId === "number" && details.tabId >= 0) {
       try {
         await browser.tabs.sendMessage(details.tabId, {
-          type: state.settings.autoRevert ? "autoRevertDrift" : "showDriftToast",
+          type: "showDriftToast",
           field: "model",
           expected: state.settings.targetModel,
           actual: observedLabel,

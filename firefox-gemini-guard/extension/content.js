@@ -17,7 +17,7 @@ let settings = {
   autoRevert: false,
   targetModel: "",
   targetThinkingLevel: "",
-  showToast: true,
+  showToast: false,
   showNotifications: false,
   modelAliases: {},
   modeIdMap: {
@@ -469,7 +469,7 @@ function showToast(type, title, body, showFixButton = false) {
   if (toastTimer) {
     window.clearTimeout(toastTimer);
   }
-  const duration = type === "blocked" || type === "drift" ? 14000 : 7500;
+  const duration = type === "reverted" || type === "info" ? 2500 : type === "drift" ? 4000 : 6000;
   toastTimer = window.setTimeout(() => {
     box.className = "";
   }, duration);
@@ -626,6 +626,9 @@ async function runPassiveCheck() {
   ].join("|");
 
   if (!modelMismatch && !thinkingMismatch) {
+    if (statusState.lastOutcome === "drift") {
+      browser.runtime.sendMessage({ type: "clearUnread" }).catch(() => {});
+    }
     statusState.lastOutcome = "ok";
     lastObservedSignature = signature;
     return;
@@ -949,6 +952,9 @@ async function runManualFix({ source = "manual" } = {}) {
     statusState.lastCheckAt = new Date().toISOString();
     statusState.lastOutcome = outcome;
     lastObservedSignature = "";
+    if (!hadProblem) {
+      browser.runtime.sendMessage({ type: "clearUnread" }).catch(() => {});
+    }
 
     const summary =
       actions.length > 0
