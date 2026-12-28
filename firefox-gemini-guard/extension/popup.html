@@ -1,0 +1,91 @@
+<!doctype html>
+<html lang="en">
+<head>
+  <meta charset="utf-8">
+  <title>Gemini Model Guard</title>
+  <link rel="stylesheet" href="popup.css">
+</head>
+<body>
+  <header class="header">
+    <div class="title-wrap">
+      <img src="icons/guard.svg" alt="" class="logo">
+      <div>
+        <h1>Gemini Model Guard</h1>
+        <p id="statusText" class="status-text">Checking tab…</p>
+      </div>
+    </div>
+    <label class="switch" title="Enable or pause monitoring">
+      <input id="enabledToggle" type="checkbox">
+      <span class="slider"></span>
+    </label>
+  </header>
+
+  <section class="card">
+    <div class="card-header">
+      <h2>Current Tab</h2>
+      <div class="btn-row">
+        <button id="checkNowBtn" type="button" class="btn btn-small">Check now</button>
+        <button id="useCurrentBtn" type="button" class="btn btn-small">Use current</button>
+        <button id="inspectBtn" type="button" class="btn btn-small" title="Copy picker DOM metadata to clipboard">DOM</button>
+      </div>
+    </div>
+    <dl class="kv">
+      <dt>Button</dt>
+      <dd id="curButton">-</dd>
+      <dt>Menu model</dt>
+      <dd id="curMenuModel">-</dd>
+      <dt>Thinking level</dt>
+      <dd id="curThinking">-</dd>
+      <dt>Last check</dt>
+      <dd id="curLastCheck">-</dd>
+    </dl>
+    <p id="actionMessage" class="feedback" hidden></p>
+  </section>
+
+  <form id="settingsForm" class="card">
+    <div class="card-header">
+      <h2>Targets</h2>
+      <button id="saveBtn" type="submit" class="btn btn-primary btn-small">Save</button>
+    </div>
+
+    <label class="field">
+      <span>Target model</span>
+      <input id="targetModel" type="text" list="modelSuggestions" placeholder="e.g. Deeper analysis or Neon" autocomplete="off">
+      <datalist id="modelSuggestions"></datalist>
+    </label>
+
+    <label class="field">
+      <span>Target thinking level</span>
+      <input id="targetThinkingLevel" type="text" list="thinkingSuggestions" placeholder="e.g. High or Medium" autocomplete="off">
+      <datalist id="thinkingSuggestions"></datalist>
+    </label>
+
+    <label class="field field-inline">
+      <span>Menu re-check interval (sec, 0 = events only)</span>
+      <input id="deepCheckIntervalSec" type="number" min="0" max="3600" step="5">
+    </label>
+
+    <div class="checks">
+      <label><input id="guardModel" type="checkbox"> Guard model</label>
+      <label><input id="guardThinkingLevel" type="checkbox"> Guard thinking level</label>
+      <label><input id="autoRevert" type="checkbox"> Auto-revert when changed</label>
+      <label><input id="showToast" type="checkbox"> Show on-page toast</label>
+      <label><input id="showNotifications" type="checkbox"> Desktop notifications</label>
+    </div>
+  </form>
+
+  <section class="card">
+    <div class="card-header">
+      <h2>Events <span id="eventCount" class="muted">(0)</span></h2>
+      <div class="btn-row">
+        <button id="copyLogBtn" type="button" class="btn btn-small">Copy JSON</button>
+        <button id="clearLogBtn" type="button" class="btn btn-small">Clear</button>
+      </div>
+    </div>
+    <ul id="eventList" class="event-list"></ul>
+    <p id="emptyEvents" class="muted empty-msg">No events recorded yet.</p>
+  </section>
+
+  <script src="popup.js"></script>
+</body>
+</html>

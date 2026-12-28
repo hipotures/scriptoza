@@ -3,6 +3,7 @@ tests/data/
 
 # Ignore Firefox extension archives
 firefox-yt/*.xpi
+firefox-gemini-guard/*.xpi
 
 # Ignore environment files
 .env

@@ -57,9 +57,10 @@ Collection of small utility scripts organized by category. Each category has its
 - `rtorrent-status/` - Noctalia bar widget and panel port of the GNOME rTorrent indicator
 - `agentai-status/` - Noctalia bar widget and panel port of the GNOME Herdr agent indicator
 
-### Firefox (firefox-yt/)
+### Firefox (firefox-yt/, firefox-gemini-guard/)
 
 - `firefox-yt` - Minimal Firefox toolbar extension and native `yt-dlp` downloader
+- `firefox-gemini-guard` - Firefox extension that guards Gemini model and thinking level settings, reverts unexpected changes, and reports drift or limits
 
 ## Notes
 
