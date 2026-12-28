@@ -167,26 +167,72 @@ function getItemUnavailableReason(item) {
   return "";
 }
 
-function readButtonModel(button) {
+function getKnownThinkingLevels() {
+  const levels = ["minimal", "low", "medium", "high", "xhigh", "max"];
+  for (const raw of (settings.discoveredThinkingLevels || []).concat(settings.targetThinkingLevel || "")) {
+    const norm = normalize(raw);
+    if (norm && !levels.includes(norm)) {
+      levels.push(norm);
+    }
+  }
+  return levels.sort((a, b) => b.length - a.length);
+}
+
+function splitModelAndThinking(rawText) {
+  const cleaned = cleanText(rawText)
+    .replace(/^selected model:\s*/i, "")
+    .replace(/\s+selected$/i, "")
+    .replace(/\s*keyboard_arrow_down\s*/gi, " ")
+    .trim();
+  if (!cleaned) {
+    return { model: "", thinkingLevel: "" };
+  }
+  const lower = cleaned.toLowerCase();
+  for (const level of getKnownThinkingLevels()) {
+    const suffix = ` ${level}`;
+    if (lower.endsWith(suffix) && lower.length > suffix.length) {
+      return {
+        model: cleanText(cleaned.slice(0, cleaned.length - suffix.length)),
+        thinkingLevel: cleanText(cleaned.slice(cleaned.length - level.length))
+      };
+    }
+  }
+  return { model: cleaned, thinkingLevel: "" };
+}
+
+function readButtonState(button) {
   if (!button) {
-    return "";
+    return { raw: "", model: "", thinkingLevel: "" };
   }
   const ariaLabel = button.getAttribute("aria-label") || "";
   const match = ariaLabel.match(/^selected model:\s*(.+)$/i);
+  let raw = "";
   if (match && cleanText(match[1])) {
-    return cleanText(match[1]);
-  }
-  const spans = Array.from(button.querySelectorAll("span"));
-  for (const span of spans) {
-    if (span.getAttribute("aria-hidden") === "true") {
-      continue;
+    raw = cleanText(match[1]);
+  } else {
+    const spans = Array.from(button.querySelectorAll("span"));
+    const parts = [];
+    for (const span of spans) {
+      if (span.getAttribute("aria-hidden") === "true" || span.children.length > 0) {
+        continue;
+      }
+      const text = cleanText(span.textContent);
+      if (text && text !== "keyboard_arrow_down") {
+        parts.push(text);
+      }
     }
-    const text = cleanText(span.textContent);
-    if (text && text !== "keyboard_arrow_down") {
-      return text;
-    }
+    raw = parts.join(" ").trim() || cleanText(button.textContent).replace(/keyboard_arrow_down/gi, "").trim();
   }
-  return cleanText(button.textContent).replace(/keyboard_arrow_down/gi, "").trim();
+  const parsed = splitModelAndThinking(raw);
+  return {
+    raw,
+    model: parsed.model || raw,
+    thinkingLevel: parsed.thinkingLevel
+  };
+}
+
+function readButtonModel(button) {
+  return readButtonState(button).model;
 }
 
 function getStatusElement(button) {
@@ -205,16 +251,16 @@ function getStatusElement(button) {
 }
 
 function parseStatusText(statusText, buttonModel) {
-  const cleaned = cleanText(statusText);
+  const split = splitModelAndThinking(statusText);
+  if (split.thinkingLevel) {
+    return split;
+  }
+  const cleaned = cleanText(statusText).replace(/\s+selected$/i, "").trim();
   if (!cleaned) {
     return { model: "", thinkingLevel: "" };
   }
-  const withoutSuffix = cleaned.replace(/\s+selected$/i, "").trim();
-  if (!withoutSuffix) {
-    return { model: "", thinkingLevel: "" };
-  }
   if (buttonModel) {
-    const normalizedFull = normalize(withoutSuffix);
+    const normalizedFull = normalize(cleaned);
     const normalizedBtn = normalize(buttonModel);
     if (normalizedFull === normalizedBtn) {
       return { model: buttonModel, thinkingLevel: "" };
@@ -222,18 +268,11 @@ function parseStatusText(statusText, buttonModel) {
     if (normalizedFull.startsWith(`${normalizedBtn} `)) {
       return {
         model: buttonModel,
-        thinkingLevel: cleanText(withoutSuffix.slice(buttonModel.length))
+        thinkingLevel: cleanText(cleaned.slice(buttonModel.length))
       };
     }
   }
-  const levelMatch = withoutSuffix.match(/^(.+?)\s+(minimal|low|medium|high|xhigh|max)$/i);
-  if (levelMatch) {
-    return {
-      model: cleanText(levelMatch[1]),
-      thinkingLevel: cleanText(levelMatch[2])
-    };
-  }
-  return { model: withoutSuffix, thinkingLevel: "" };
+  return { model: cleaned, thinkingLevel: "" };
 }
 
 function modelMatches(target, candidateModel, buttonModel) {
@@ -439,15 +478,17 @@ function readPassiveSnapshot() {
     statusState.pickerFound = false;
     return { pickerFound: false, button: null, buttonModel: "", statusText: "", statusThinking: "" };
   }
-  const buttonModel = readButtonModel(button);
+  const btnState = readButtonState(button);
+  const buttonModel = btnState.model;
   const statusEl = getStatusElement(button);
   const statusText = statusEl ? cleanText(statusEl.textContent) : "";
   const parsed = parseStatusText(statusText, buttonModel);
+  const statusThinking = parsed.thinkingLevel || btnState.thinkingLevel;
 
   statusState.pickerFound = true;
   statusState.buttonModel = buttonModel;
-  if (parsed.thinkingLevel) {
-    statusState.thinkingLevel = parsed.thinkingLevel;
+  if (statusThinking) {
+    statusState.thinkingLevel = statusThinking;
   }
   statusState.lastCheckAt = new Date().toISOString();
 
@@ -456,8 +497,8 @@ function readPassiveSnapshot() {
     button,
     buttonModel,
     statusText,
-    statusModel: parsed.model,
-    statusThinking: parsed.thinkingLevel
+    statusModel: parsed.model || buttonModel,
+    statusThinking
   };
 }
 
@@ -823,10 +864,15 @@ async function runCheck({ forceDeep = false, allowOpenMenu = false } = {}) {
                     return true;
                   }
                 }
-                const statusEl = getStatusElement(getPickerButton());
-                const parsed = parseStatusText(statusEl ? statusEl.textContent : "", readButtonModel(getPickerButton()));
+                const liveBtn = getPickerButton();
+                const btnState = readButtonState(liveBtn);
+                if (btnState.thinkingLevel && thinkingMatches(targetLabel, btnState.thinkingLevel)) {
+                  return true;
+                }
+                const statusEl = getStatusElement(liveBtn);
+                const parsed = parseStatusText(statusEl ? statusEl.textContent : "", btnState.model);
                 return Boolean(parsed.thinkingLevel && thinkingMatches(targetLabel, parsed.thinkingLevel));
-              }, 900);
+              }, 1600);
 
               if (confirmed) {
                 statusState.thinkingLevel = targetLabel;
@@ -978,13 +1024,14 @@ function startObserver() {
     if (!button) {
       return;
     }
-    const buttonModel = readButtonModel(button);
+    const btnState = readButtonState(button);
     const statusEl = getStatusElement(button);
-    const parsed = parseStatusText(statusEl ? statusEl.textContent : "", buttonModel);
+    const parsed = parseStatusText(statusEl ? statusEl.textContent : "", btnState.model);
+    const observedThinking = parsed.thinkingLevel || btnState.thinkingLevel;
 
     if (
-      buttonModel !== statusState.buttonModel ||
-      (parsed.thinkingLevel && parsed.thinkingLevel !== statusState.thinkingLevel)
+      btnState.model !== statusState.buttonModel ||
+      (observedThinking && observedThinking !== statusState.thinkingLevel)
     ) {
       scheduleCheck({ forceDeep: false, allowOpenMenu: true, delayMs: CHECK_DEBOUNCE_MS });
     }

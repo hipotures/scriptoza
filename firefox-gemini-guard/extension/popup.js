@@ -301,6 +301,18 @@ async function init() {
     renderEvents([]);
     showFeedback("Event log cleared.", "ok");
   });
+
+  browser.storage.onChanged.addListener((changes, areaName) => {
+    if (areaName !== "local") {
+      return;
+    }
+    if (changes.events) {
+      renderEvents(changes.events.newValue || []);
+    }
+    if (changes.settings && changes.settings.newValue) {
+      refreshTabStatus(Boolean(changes.settings.newValue.enabled)).catch(() => {});
+    }
+  });
 }
 
 init().catch((error) => {
