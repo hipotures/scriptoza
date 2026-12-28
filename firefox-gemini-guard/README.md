@@ -2,22 +2,23 @@
 
 # Gemini Model Guard
 
-Firefox extension for `https://gemini.google.com/*` that monitors the selected model and thinking level, automatically switches them back if Gemini changes them, and reports drift, blocked/rate-limited options, or locks.
+Firefox extension for `https://gemini.google.com/*` that passively monitors Gemini's model and thinking level **without opening menus in the background or stealing focus**, alerts immediately on drift, and provides one-click restore (**Check & Fix** / **Fix now**).
 
 ## How It Works
 
-- Watches Gemini's model picker button (`button[data-test-id="bard-mode-menu-button"]`) and its adjacent live status text (`span[role="status"]`, e.g. `Neon High selected`) without opening menus unnecessarily.
-- When a target mismatch is detected (or when you click **Check now**), opens `gem-menu[data-test-id="gem-mode-menu"]`, reads the checked model and `Thinking level` submenu (`gem-menu-item[value="thinking_level"]`), restores the configured target when enabled, and verifies the selection changed.
-- Detects unavailable targets without click loops:
-  - upsell/locked items (`data-mode-id^="upsell_"` or lock icon),
-  - disabled items (`disabled` / `aria-disabled="true"`),
-  - rate-limit sublabels (e.g. `Limit resets ...`).
-- Reports events through:
-  - an in-page Shadow DOM toast,
-  - the toolbar icon and badge counter,
+- **Passive DOM monitoring** (never opens menus, clicks, or touches focus):
+  - reads `button[data-test-id="bard-mode-menu-button"]` (`aria-label` + visible text),
+  - reads `span[role="status"]` (when present/updated),
+  - reads `aria-checked="true"` inside `gem-menu[data-test-id="gem-mode-menu"]` and its `Thinking level` submenu whenever **you** open the menu.
+- **Passive outgoing request inspection** (`webRequest.onBeforeRequest`, read-only):
+  - checks POST requests to `StreamGenerate` / `batchexecute` on `https://gemini.google.com/*` for known 16-hex `data-mode-id` values (e.g. `8c46e95b1a07cecc` = Auto, `56fdd199312815e2` = Everyday help, `e6fa609c3fa255c0` = Deeper analysis) without storing prompt text.
+- **One-click restore** (**Check & Fix** in the popup or **Fix now** in the on-page drift toast):
+  - opens `gem-mode-menu`, verifies checked items in both the main menu and `Thinking level` submenu, restores targets when enabled, and detects rate-limited/locked/upsell options without click loops.
+- **Reporting**:
+  - on-page Shadow DOM toast (with **Fix now** button on drift),
+  - toolbar icon and badge counter,
   - optional desktop notifications (`browser.notifications`),
-  - a persistent event log in the popup (up to 100 entries, with JSON copy).
-- Learns aliases between button labels (e.g. `Neon`, `Helium`, `Carbon`) and menu labels (e.g. `Deeper analysis`, `Everyday help`, `Code and complex work`).
+  - persistent event log in the popup (up to 100 entries, live-updating, with JSON copy).
 
 ## Temporary Test Installation
 
@@ -25,7 +26,7 @@ Firefox extension for `https://gemini.google.com/*` that monitors the selected m
 2. Click **Load Temporary Add-on...**.
 3. Select `firefox-gemini-guard/extension/manifest.json`.
 4. Open or reload `https://gemini.google.com/`.
-5. Click the toolbar icon, run **Check now** or **Use current**, adjust targets if needed, and click **Save**.
+5. Click the toolbar icon, run **Check & Fix** or **Use current**, adjust targets if needed, and click **Save**.
 
 ## Create an XPI Package
 
@@ -41,8 +42,7 @@ To install permanently in standard Firefox Release, upload `/tmp/firefox-gemini-
 
 - **Target model**: matches menu label (e.g. `Deeper analysis`), sublabel/button label (e.g. `Neon`), or `data-mode-id`.
 - **Target thinking level**: matches submenu label (e.g. `Low`, `Medium`, `High`).
-- **Menu re-check interval (sec)**: periodic check while the tab is visible and idle; set to `0` to rely only on DOM mutations, SPA route changes, message submits, and manual checks.
-- **Auto-revert when changed**: uncheck for report-only mode.
+- Checkboxes (**Guard model**, **Guard thinking level**, **Show on-page toast**, **Desktop notifications**) save immediately when toggled.
 - **DOM** button in the popup copies selector and menu metadata (no conversation text) to the clipboard for troubleshooting if Gemini changes its markup.
 
 ## Checks

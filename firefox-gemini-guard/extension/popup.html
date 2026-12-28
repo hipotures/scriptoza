@@ -14,7 +14,7 @@
         <p id="statusText" class="status-text">Checking tab…</p>
       </div>
     </div>
-    <label class="switch" title="Enable or pause monitoring">
+    <label class="switch" title="Enable or pause passive monitoring">
       <input id="enabledToggle" type="checkbox">
       <span class="slider"></span>
     </label>
@@ -24,7 +24,7 @@
     <div class="card-header">
       <h2>Current Tab</h2>
       <div class="btn-row">
-        <button id="checkNowBtn" type="button" class="btn btn-small">Check now</button>
+        <button id="checkNowBtn" type="button" class="btn btn-primary btn-small" title="Open menu now, verify real state, and restore targets if needed">Check &amp; Fix</button>
         <button id="useCurrentBtn" type="button" class="btn btn-small">Use current</button>
         <button id="inspectBtn" type="button" class="btn btn-small" title="Copy picker DOM metadata to clipboard">DOM</button>
       </div>
@@ -36,6 +36,8 @@
       <dd id="curMenuModel">-</dd>
       <dt>Thinking level</dt>
       <dd id="curThinking">-</dd>
+      <dt>Last request</dt>
+      <dd id="curRequest">-</dd>
       <dt>Last check</dt>
       <dd id="curLastCheck">-</dd>
     </dl>
@@ -60,15 +62,9 @@
       <datalist id="thinkingSuggestions"></datalist>
     </label>
 
-    <label class="field field-inline">
-      <span>Menu re-check interval (sec, 0 = events only)</span>
-      <input id="deepCheckIntervalSec" type="number" min="0" max="3600" step="5">
-    </label>
-
     <div class="checks">
       <label><input id="guardModel" type="checkbox"> Guard model</label>
       <label><input id="guardThinkingLevel" type="checkbox"> Guard thinking level</label>
-      <label><input id="autoRevert" type="checkbox"> Auto-revert when changed</label>
       <label><input id="showToast" type="checkbox"> Show on-page toast</label>
       <label><input id="showNotifications" type="checkbox"> Desktop notifications</label>
     </div>

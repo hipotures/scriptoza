@@ -54,10 +54,8 @@ function populateSettings(settings) {
   byId("enabledToggle").checked = Boolean(settings.enabled);
   byId("targetModel").value = settings.targetModel || "";
   byId("targetThinkingLevel").value = settings.targetThinkingLevel || "";
-  byId("deepCheckIntervalSec").value = String(settings.deepCheckIntervalSec);
   byId("guardModel").checked = Boolean(settings.guardModel);
   byId("guardThinkingLevel").checked = Boolean(settings.guardThinkingLevel);
-  byId("autoRevert").checked = Boolean(settings.autoRevert);
   byId("showToast").checked = Boolean(settings.showToast);
   byId("showNotifications").checked = Boolean(settings.showNotifications);
 
@@ -74,6 +72,14 @@ function formatTime(isoString) {
     return "-";
   }
   return date.toLocaleTimeString([], { hour: "2-digit", minute: "2-digit", second: "2-digit" });
+}
+
+function renderRequestInfo(info) {
+  if (!info) {
+    byId("curRequest").textContent = "-";
+    return;
+  }
+  byId("curRequest").textContent = `${info.modelLabel || info.modeId} (${formatTime(info.timestamp)})`;
 }
 
 function renderEvents(events) {
@@ -145,7 +151,11 @@ function renderTabStatus(status) {
   }
   byId("curButton").textContent = status.buttonModel || "Not found";
   byId("curMenuModel").textContent = status.menuModel || "-";
-  byId("curThinking").textContent = status.thinkingLevel || "-";
+  byId("curThinking").textContent = status.thinkingLevel
+    ? status.thinkingSource
+      ? `${status.thinkingLevel} (${status.thinkingSource})`
+      : status.thinkingLevel
+    : "-";
   byId("curLastCheck").textContent = formatTime(status.lastCheckAt);
 }
 
@@ -184,9 +194,9 @@ async function refreshTabStatus(enabled) {
     } else if (status.lastOutcome === "blocked") {
       setStatus("Target unavailable (limit or lock)", "alert");
     } else if (status.lastOutcome === "drift") {
-      setStatus("Drift detected (report-only)", "alert");
+      setStatus("Drift detected — click Check & Fix", "alert");
     } else {
-      setStatus("Watching active Gemini tab", "ok");
+      setStatus("Watching passively (no focus steal)", "ok");
     }
   } catch (_error) {
     renderTabStatus(null);
@@ -195,15 +205,12 @@ async function refreshTabStatus(enabled) {
 }
 
 function readFormPatch() {
-  const intervalRaw = Number(byId("deepCheckIntervalSec").value);
   return {
     enabled: byId("enabledToggle").checked,
     targetModel: byId("targetModel").value.trim(),
     targetThinkingLevel: byId("targetThinkingLevel").value.trim(),
-    deepCheckIntervalSec: Number.isFinite(intervalRaw) && intervalRaw >= 0 ? Math.floor(intervalRaw) : 60,
     guardModel: byId("guardModel").checked,
     guardThinkingLevel: byId("guardThinkingLevel").checked,
-    autoRevert: byId("autoRevert").checked,
     showToast: byId("showToast").checked,
     showNotifications: byId("showNotifications").checked
   };
@@ -212,6 +219,7 @@ function readFormPatch() {
 async function refreshState() {
   const state = await browser.runtime.sendMessage({ type: "getState" });
   populateSettings(state.settings);
+  renderRequestInfo(state.lastRequestInfo);
   renderEvents(state.events);
   await refreshTabStatus(state.settings.enabled);
 }
@@ -236,16 +244,22 @@ async function init() {
 
   byId("enabledToggle").addEventListener("change", () => {
     const enabled = byId("enabledToggle").checked;
-    savePatch({ enabled }, enabled ? "Monitoring enabled." : "Monitoring paused.");
+    savePatch({ enabled }, enabled ? "Passive monitoring enabled." : "Monitoring paused.");
   });
+
+  for (const checkboxId of ["guardModel", "guardThinkingLevel", "showToast", "showNotifications"]) {
+    byId(checkboxId).addEventListener("change", () => {
+      savePatch(readFormPatch(), "Option saved.");
+    });
+  }
 
   byId("settingsForm").addEventListener("submit", async (event) => {
     event.preventDefault();
-    await savePatch(readFormPatch(), "Settings saved.");
+    await savePatch(readFormPatch(), "Targets saved.");
   });
 
   byId("checkNowBtn").addEventListener("click", async () => {
-    showFeedback("Checking Gemini model and thinking level…", "");
+    showFeedback("Opening menu to check and restore targets…", "");
     try {
       const response = await queryActiveTab({ type: "checkNow" });
       if (response && response.status) {
@@ -271,7 +285,7 @@ async function init() {
       patch.targetThinkingLevel = latestTabStatus.thinkingLevel;
     }
     if (Object.keys(patch).length === 0) {
-      showFeedback("No current model detected yet. Run Check now first.", "alert");
+      showFeedback("No current model detected yet. Run Check & Fix first.", "alert");
       return;
     }
     await savePatch(patch, "Targets updated from current tab.");

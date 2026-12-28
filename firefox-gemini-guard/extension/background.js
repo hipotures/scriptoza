@@ -8,13 +8,16 @@ const DEFAULT_SETTINGS = {
   enabled: true,
   guardModel: true,
   guardThinkingLevel: true,
-  autoRevert: true,
   targetModel: "",
   targetThinkingLevel: "",
-  deepCheckIntervalSec: 60,
   showToast: true,
   showNotifications: true,
   modelAliases: {},
+  modeIdMap: {
+    "8c46e95b1a07cecc": "Auto",
+    "56fdd199312815e2": "Everyday help",
+    "e6fa609c3fa255c0": "Deeper analysis"
+  },
   discoveredModels: [],
   discoveredThinkingLevels: []
 };
@@ -38,16 +41,20 @@ const ICON_PAUSED = {
 };
 
 const recentEventTimestamps = new Map();
+let lastRequestInfo = null;
+
+function normalize(value) {
+  return String(value || "").replace(/\s+/g, " ").trim().toLowerCase();
+}
 
 function mergeSettings(raw) {
   const merged = Object.assign({}, DEFAULT_SETTINGS, raw || {});
   merged.modelAliases = Object.assign({}, DEFAULT_SETTINGS.modelAliases, merged.modelAliases || {});
+  merged.modeIdMap = Object.assign({}, DEFAULT_SETTINGS.modeIdMap, merged.modeIdMap || {});
   merged.discoveredModels = Array.isArray(merged.discoveredModels) ? merged.discoveredModels : [];
   merged.discoveredThinkingLevels = Array.isArray(merged.discoveredThinkingLevels)
     ? merged.discoveredThinkingLevels
     : [];
-  const interval = Number(merged.deepCheckIntervalSec);
-  merged.deepCheckIntervalSec = Number.isFinite(interval) && interval >= 0 ? Math.floor(interval) : 60;
   return merged;
 }
 
@@ -62,7 +69,8 @@ async function getState() {
     settings: mergeSettings(stored.settings),
     events: Array.isArray(stored.events) ? stored.events : [],
     unreadCount: Number.isInteger(stored.unreadCount) ? stored.unreadCount : 0,
-    unreadSeverity: stored.unreadSeverity || "none"
+    unreadSeverity: stored.unreadSeverity || "none",
+    lastRequestInfo
   };
 }
 
@@ -119,7 +127,7 @@ async function updateBadge(settings, unreadCount, unreadSeverity) {
   await browser.browserAction.setBadgeText({ text: "" });
 }
 
-async function broadcastSettings(settings) {
+async function broadcastToGeminiTabs(message) {
   const tabs = await browser.tabs.query({ url: "https://gemini.google.com/*" });
   await Promise.all(
     tabs.map(async (tab) => {
@@ -127,9 +135,9 @@ async function broadcastSettings(settings) {
         return;
       }
       try {
-        await browser.tabs.sendMessage(tab.id, { type: "settingsUpdated", settings });
+        await browser.tabs.sendMessage(tab.id, message);
       } catch (_error) {
-        // Tab may still be loading or lack the injected script after an extension reload.
+        // Tab may still be loading or lack the content script after reload.
       }
     })
   );
@@ -238,10 +246,22 @@ async function handleUpdateMeta(message) {
   const nextAliases = Object.assign({}, current.modelAliases);
   if (message.modelAliases && typeof message.modelAliases === "object") {
     for (const [buttonKey, menuLabel] of Object.entries(message.modelAliases)) {
-      const normalizedKey = String(buttonKey || "").trim().toLowerCase();
+      const normalizedKey = normalize(buttonKey);
       const cleanLabel = String(menuLabel || "").trim();
       if (normalizedKey && cleanLabel && nextAliases[normalizedKey] !== cleanLabel) {
         nextAliases[normalizedKey] = cleanLabel;
+        changed = true;
+      }
+    }
+  }
+
+  const nextModeIds = Object.assign({}, current.modeIdMap);
+  if (message.modeIdMap && typeof message.modeIdMap === "object") {
+    for (const [modeId, label] of Object.entries(message.modeIdMap)) {
+      const cleanId = String(modeId || "").trim().toLowerCase();
+      const cleanLabel = String(label || "").trim();
+      if (cleanId && cleanLabel && nextModeIds[cleanId] !== cleanLabel) {
+        nextModeIds[cleanId] = cleanLabel;
         changed = true;
       }
     }
@@ -264,6 +284,7 @@ async function handleUpdateMeta(message) {
   const settings = mergeSettings(
     Object.assign({}, current, {
       modelAliases: nextAliases,
+      modeIdMap: nextModeIds,
       discoveredModels: nextModels,
       discoveredThinkingLevels: nextLevels
     })
@@ -271,6 +292,132 @@ async function handleUpdateMeta(message) {
   await browser.storage.local.set({ settings });
   return { ok: true, changed: true, settings };
 }
+
+function modelMatchesSettings(settings, target, candidateModel, modeId) {
+  const normTarget = normalize(target);
+  if (!normTarget) {
+    return true;
+  }
+  const normCandidate = normalize(candidateModel);
+  const normId = normalize(modeId);
+  if (normTarget === normCandidate || (normId && normTarget === normId)) {
+    return true;
+  }
+  const aliases = settings.modelAliases || {};
+  const candidates = new Set([normCandidate, normId].filter(Boolean));
+  if (aliases[normCandidate]) {
+    candidates.add(normalize(aliases[normCandidate]));
+  }
+  if (candidates.has(normTarget)) {
+    return true;
+  }
+  for (const [aliasKey, mappedValue] of Object.entries(aliases)) {
+    const normAlias = normalize(aliasKey);
+    const normMapped = normalize(mappedValue);
+    if (normTarget === normAlias && candidates.has(normMapped)) {
+      return true;
+    }
+    if (normTarget === normMapped && candidates.has(normAlias)) {
+      return true;
+    }
+  }
+  return false;
+}
+
+function decodeRequestBody(requestBody) {
+  if (!requestBody) {
+    return "";
+  }
+  if (requestBody.formData) {
+    const parts = [];
+    for (const values of Object.values(requestBody.formData)) {
+      if (Array.isArray(values)) {
+        parts.push(...values);
+      }
+    }
+    return parts.join("\n");
+  }
+  if (Array.isArray(requestBody.raw)) {
+    const decoder = new TextDecoder("utf-8", { fatal: false });
+    return requestBody.raw
+      .map((chunk) => (chunk.bytes ? decoder.decode(chunk.bytes) : ""))
+      .join("");
+  }
+  return "";
+}
+
+// Passively inspects outgoing Gemini RPCs for known 16-hex mode IDs without storing prompt text.
+async function handleOutgoingGeminiRequest(details) {
+  if (details.method !== "POST") {
+    return;
+  }
+  let url;
+  try {
+    url = new URL(details.url);
+  } catch (_error) {
+    return;
+  }
+  if (!url.pathname.includes("StreamGenerate") && !url.pathname.includes("batchexecute")) {
+    return;
+  }
+  const body = decodeRequestBody(details.requestBody);
+  if (!body) {
+    return;
+  }
+
+  const state = await getState();
+  const knownIds = Object.keys(state.settings.modeIdMap || {});
+  const matchedIds = knownIds.filter((id) => id && body.includes(id));
+  if (matchedIds.length === 0) {
+    return;
+  }
+
+  const observedModeId = matchedIds[0];
+  const observedLabel = state.settings.modeIdMap[observedModeId] || observedModeId;
+  lastRequestInfo = {
+    timestamp: new Date().toISOString(),
+    endpoint: url.pathname,
+    modeId: observedModeId,
+    modelLabel: observedLabel
+  };
+
+  if (
+    state.settings.enabled &&
+    state.settings.guardModel &&
+    state.settings.targetModel &&
+    !modelMatchesSettings(state.settings, state.settings.targetModel, observedLabel, observedModeId)
+  ) {
+    const eventResult = await handleReportEvent({
+      type: "drift",
+      field: "model",
+      expected: state.settings.targetModel,
+      actual: observedLabel,
+      detail: `Detected in outgoing ${url.pathname} request (${observedModeId}).`,
+      urlPath: url.pathname
+    });
+    if (eventResult.ok && !eventResult.deduplicated && typeof details.tabId === "number" && details.tabId >= 0) {
+      try {
+        await browser.tabs.sendMessage(details.tabId, {
+          type: "showDriftToast",
+          field: "model",
+          expected: state.settings.targetModel,
+          actual: observedLabel,
+          detail: `Sent in ${url.pathname}`
+        });
+      } catch (_error) {
+        // Tab may not have the listener ready.
+      }
+    }
+  }
+}
+
+browser.webRequest.onBeforeRequest.addListener(
+  (details) => {
+    handleOutgoingGeminiRequest(details).catch(() => {});
+  },
+  { urls: ["https://gemini.google.com/*"] },
+  ["requestBody"]
+);
 
 browser.runtime.onMessage.addListener((message) => {
   if (!message || typeof message.type !== "string") {
@@ -291,7 +438,7 @@ browser.runtime.onMessage.addListener((message) => {
       const settings = mergeSettings(Object.assign({}, state.settings, message.patch || {}));
       await browser.storage.local.set({ settings });
       await updateBadge(settings, state.unreadCount, state.unreadSeverity);
-      await broadcastSettings(settings);
+      await broadcastToGeminiTabs({ type: "settingsUpdated", settings });
       return { ok: true, settings };
     })();
   }
