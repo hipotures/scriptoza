@@ -40,8 +40,18 @@ const ICON_PAUSED = {
   64: "icons/guard-paused.svg"
 };
 
+const THINKING_CODE_TO_LABEL = {
+  1: "Low",
+  2: "High",
+  4: "Medium"
+};
+
+const THINKING_FIELD_NUMBER = 265;
+const THINKING_FIELD_INDEX = 264;
+
 const recentEventTimestamps = new Map();
 let lastRequestInfo = null;
+let lastThinkingInfo = null;
 
 function normalize(value) {
   return String(value || "").replace(/\s+/g, " ").trim().toLowerCase();
@@ -70,7 +80,8 @@ async function getState() {
     events: Array.isArray(stored.events) ? stored.events : [],
     unreadCount: Number.isInteger(stored.unreadCount) ? stored.unreadCount : 0,
     unreadSeverity: stored.unreadSeverity || "none",
-    lastRequestInfo
+    lastRequestInfo,
+    lastThinkingInfo
   };
 }
 
@@ -326,27 +337,86 @@ function modelMatchesSettings(settings, target, candidateModel, modeId) {
 
 function decodeRequestBody(requestBody) {
   if (!requestBody) {
-    return "";
+    return { text: "", formReq: "" };
   }
   if (requestBody.formData) {
+    const formReqValues = requestBody.formData["f.req"];
     const parts = [];
     for (const values of Object.values(requestBody.formData)) {
       if (Array.isArray(values)) {
         parts.push(...values);
       }
     }
-    return parts.join("\n");
+    return {
+      text: parts.join("\n"),
+      formReq: Array.isArray(formReqValues) && formReqValues.length > 0 ? String(formReqValues[0]) : ""
+    };
   }
   if (Array.isArray(requestBody.raw)) {
     const decoder = new TextDecoder("utf-8", { fatal: false });
-    return requestBody.raw
+    const rawText = requestBody.raw
       .map((chunk) => (chunk.bytes ? decoder.decode(chunk.bytes) : ""))
       .join("");
+    let formReq = "";
+    try {
+      const params = new URLSearchParams(rawText);
+      formReq = params.get("f.req") || "";
+    } catch (_error) {
+      formReq = "";
+    }
+    return { text: rawText, formReq };
   }
-  return "";
+  return { text: "", formReq: "" };
 }
 
-// Passively inspects outgoing Gemini RPCs for known 16-hex mode IDs without storing prompt text.
+function parseL5adheThinkingLevel(formReq) {
+  if (!formReq) {
+    return null;
+  }
+  let outer;
+  try {
+    outer = JSON.parse(formReq);
+  } catch (_error) {
+    return null;
+  }
+  if (!Array.isArray(outer)) {
+    return null;
+  }
+  for (const batch of outer) {
+    if (!Array.isArray(batch)) {
+      continue;
+    }
+    for (const call of batch) {
+      if (!Array.isArray(call) || call[0] !== "L5adhe" || typeof call[1] !== "string") {
+        continue;
+      }
+      let payload;
+      try {
+        payload = JSON.parse(call[1]);
+      } catch (_error) {
+        continue;
+      }
+      if (!Array.isArray(payload) || !Array.isArray(payload[0])) {
+        continue;
+      }
+      const fieldMask = Array.isArray(payload[2]) ? payload[2] : [];
+      if (!fieldMask.includes(THINKING_FIELD_NUMBER)) {
+        continue;
+      }
+      const code = payload[0][THINKING_FIELD_INDEX];
+      if (typeof code !== "number") {
+        continue;
+      }
+      return {
+        code,
+        label: THINKING_CODE_TO_LABEL[code] || `Code ${code}`
+      };
+    }
+  }
+  return null;
+}
+
+// Passively inspects outgoing Gemini RPCs for known mode IDs and L5adhe field 265 (thinking level) without storing prompt text.
 async function handleOutgoingGeminiRequest(details) {
   if (details.method !== "POST") {
     return;
@@ -357,17 +427,73 @@ async function handleOutgoingGeminiRequest(details) {
   } catch (_error) {
     return;
   }
-  if (!url.pathname.includes("StreamGenerate") && !url.pathname.includes("batchexecute")) {
+  const isStreamGenerate = url.pathname.includes("StreamGenerate");
+  const isBatchExecute = url.pathname.includes("batchexecute");
+  if (!isStreamGenerate && !isBatchExecute) {
     return;
   }
-  const body = decodeRequestBody(details.requestBody);
-  if (!body) {
+
+  const decoded = decodeRequestBody(details.requestBody);
+  if (!decoded.text && !decoded.formReq) {
     return;
   }
 
   const state = await getState();
+  const rpcIds = url.searchParams.get("rpcids") || "";
+
+  if (isBatchExecute && rpcIds.includes("L5adhe")) {
+    const thinking = parseL5adheThinkingLevel(decoded.formReq);
+    if (thinking) {
+      lastThinkingInfo = {
+        timestamp: new Date().toISOString(),
+        endpoint: "L5adhe",
+        code: thinking.code,
+        label: thinking.label
+      };
+      if (typeof details.tabId === "number" && details.tabId >= 0) {
+        try {
+          await browser.tabs.sendMessage(details.tabId, {
+            type: "rpcThinkingUpdate",
+            thinkingLevel: thinking.label,
+            code: thinking.code
+          });
+        } catch (_error) {
+          // Tab may not have the listener ready.
+        }
+      }
+      if (
+        state.settings.enabled &&
+        state.settings.guardThinkingLevel &&
+        state.settings.targetThinkingLevel &&
+        normalize(thinking.label) !== normalize(state.settings.targetThinkingLevel)
+      ) {
+        const eventResult = await handleReportEvent({
+          type: "drift",
+          field: "thinkingLevel",
+          expected: state.settings.targetThinkingLevel,
+          actual: thinking.label,
+          detail: `Detected in L5adhe RPC (field 265 = ${thinking.code}).`,
+          urlPath: url.pathname
+        });
+        if (eventResult.ok && !eventResult.deduplicated && typeof details.tabId === "number" && details.tabId >= 0) {
+          try {
+            await browser.tabs.sendMessage(details.tabId, {
+              type: "showDriftToast",
+              field: "thinkingLevel",
+              expected: state.settings.targetThinkingLevel,
+              actual: thinking.label,
+              detail: `L5adhe field 265 = ${thinking.code}`
+            });
+          } catch (_error) {
+            // Tab may not have the listener ready.
+          }
+        }
+      }
+    }
+  }
+
   const knownIds = Object.keys(state.settings.modeIdMap || {});
-  const matchedIds = knownIds.filter((id) => id && body.includes(id));
+  const matchedIds = knownIds.filter((id) => id && decoded.text.includes(id));
   if (matchedIds.length === 0) {
     return;
   }

@@ -11,7 +11,8 @@ Firefox extension for `https://gemini.google.com/*` that passively monitors Gemi
   - reads `span[role="status"]` (when present/updated),
   - reads `aria-checked="true"` inside `gem-menu[data-test-id="gem-mode-menu"]` and its `Thinking level` submenu whenever **you** open the menu.
 - **Passive outgoing request inspection** (`webRequest.onBeforeRequest`, read-only):
-  - checks POST requests to `StreamGenerate` / `batchexecute` on `https://gemini.google.com/*` for known 16-hex `data-mode-id` values (e.g. `8c46e95b1a07cecc` = Auto, `56fdd199312815e2` = Everyday help, `e6fa609c3fa255c0` = Deeper analysis) without storing prompt text.
+  - checks POST requests to `StreamGenerate` / `batchexecute` on `https://gemini.google.com/*` for known 16-hex `data-mode-id` values (e.g. `8c46e95b1a07cecc` = Auto, `56fdd199312815e2` = Everyday help, `e6fa609c3fa255c0` = Deeper analysis) without storing prompt text,
+  - parses `L5adhe` RPCs with field mask `[265]` to detect `thinking_level` (`1` = `Low`, `4` = `Medium`, `2` = `High`) instantly when it changes, with zero UI clicks.
 - **One-click restore** (**Check & Fix** in the popup or **Fix now** in the on-page drift toast):
   - opens `gem-mode-menu`, verifies checked items in both the main menu and `Thinking level` submenu, restores targets when enabled, and detects rate-limited/locked/upsell options without click loops.
 - **Reporting**:

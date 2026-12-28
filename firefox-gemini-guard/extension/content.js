@@ -1038,6 +1038,24 @@ browser.runtime.onMessage.addListener((message) => {
   if (message.type === "inspectDom") {
     return Promise.resolve(inspectDomSnapshot());
   }
+  if (message.type === "rpcThinkingUpdate") {
+    if (message.thinkingLevel) {
+      statusState.thinkingLevel = String(message.thinkingLevel);
+      statusState.thinkingSource = "rpc:L5adhe";
+      statusState.lastCheckAt = new Date().toISOString();
+      if (
+        settings.enabled &&
+        settings.guardThinkingLevel &&
+        cleanText(settings.targetThinkingLevel) &&
+        !thinkingMatches(settings.targetThinkingLevel, statusState.thinkingLevel)
+      ) {
+        statusState.lastOutcome = "drift";
+      } else {
+        statusState.lastOutcome = "ok";
+      }
+    }
+    return Promise.resolve({ ok: true });
+  }
   if (message.type === "showDriftToast") {
     const label = message.field === "thinkingLevel" ? "Thinking level" : "Model";
     showToast(

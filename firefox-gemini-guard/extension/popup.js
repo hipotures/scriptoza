@@ -74,12 +74,13 @@ function formatTime(isoString) {
   return date.toLocaleTimeString([], { hour: "2-digit", minute: "2-digit", second: "2-digit" });
 }
 
-function renderRequestInfo(info) {
-  if (!info) {
-    byId("curRequest").textContent = "-";
-    return;
-  }
-  byId("curRequest").textContent = `${info.modelLabel || info.modeId} (${formatTime(info.timestamp)})`;
+function renderRequestInfo(info, thinkingInfo) {
+  byId("curRequest").textContent = info
+    ? `${info.modelLabel || info.modeId} (${formatTime(info.timestamp)})`
+    : "-";
+  byId("curEffortRpc").textContent = thinkingInfo
+    ? `${thinkingInfo.label} [${thinkingInfo.code}] (${formatTime(thinkingInfo.timestamp)})`
+    : "-";
 }
 
 function renderEvents(events) {
@@ -195,6 +196,8 @@ async function refreshTabStatus(enabled) {
       setStatus("Target unavailable (limit or lock)", "alert");
     } else if (status.lastOutcome === "drift") {
       setStatus("Drift detected — click Check & Fix", "alert");
+    } else if (byId("guardThinkingLevel").checked && !status.thinkingLevel) {
+      setStatus("Watching passively (effort unknown yet)", "warn");
     } else {
       setStatus("Watching passively (no focus steal)", "ok");
     }
@@ -219,7 +222,7 @@ function readFormPatch() {
 async function refreshState() {
   const state = await browser.runtime.sendMessage({ type: "getState" });
   populateSettings(state.settings);
-  renderRequestInfo(state.lastRequestInfo);
+  renderRequestInfo(state.lastRequestInfo, state.lastThinkingInfo);
   renderEvents(state.events);
   await refreshTabStatus(state.settings.enabled);
 }
