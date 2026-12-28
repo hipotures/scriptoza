@@ -51,10 +51,16 @@ const THINKING_FIELD_NUMBER = 265;
 const THINKING_FIELD_INDEX = 264;
 
 const ICON_FLASH_MS = 10000;
+const ICON_FADE_STEPS = 20;
+const COLOR_ALERT_FILL = [217, 48, 37];
+const COLOR_ALERT_STROKE = [140, 29, 24];
+const COLOR_OK_FILL = [26, 115, 232];
+const COLOR_OK_STROKE = [13, 71, 161];
+
 const recentEventTimestamps = new Map();
 let lastRequestInfo = null;
 let lastThinkingInfo = null;
-let iconResetTimer = null;
+let iconFadeTimer = null;
 
 function normalize(value) {
   return String(value || "").replace(/\s+/g, " ").trim().toLowerCase();
@@ -118,8 +124,85 @@ function higherSeverity(current, next) {
   return (rank[next] || 0) > (rank[current] || 0) ? next : current;
 }
 
+function lerpChannel(from, to, t) {
+  return Math.round(from + (to - from) * t);
+}
+
+function rgbCss(from, to, t) {
+  return `rgb(${lerpChannel(from[0], to[0], t)}, ${lerpChannel(from[1], to[1], t)}, ${lerpChannel(from[2], to[2], t)})`;
+}
+
+function renderShieldImageData(size, t, showAlertMark) {
+  if (typeof document === "undefined") {
+    return null;
+  }
+  const canvas = document.createElement("canvas");
+  canvas.width = size;
+  canvas.height = size;
+  const ctx = canvas.getContext("2d");
+  if (!ctx) {
+    return null;
+  }
+
+  const s = size / 64;
+  ctx.scale(s, s);
+  ctx.beginPath();
+  ctx.moveTo(32, 4);
+  ctx.lineTo(8, 14);
+  ctx.lineTo(8, 32);
+  ctx.bezierCurveTo(8, 47.2, 18.2, 58.8, 32, 62);
+  ctx.bezierCurveTo(45.8, 58.8, 56, 47.2, 56, 32);
+  ctx.lineTo(56, 14);
+  ctx.closePath();
+
+  ctx.fillStyle = rgbCss(COLOR_ALERT_FILL, COLOR_OK_FILL, t);
+  ctx.strokeStyle = rgbCss(COLOR_ALERT_STROKE, COLOR_OK_STROKE, t);
+  ctx.lineWidth = 3;
+  ctx.lineJoin = "round";
+  ctx.fill();
+  ctx.stroke();
+
+  ctx.strokeStyle = "#ffffff";
+  ctx.fillStyle = "#ffffff";
+  ctx.lineWidth = 5;
+  ctx.lineCap = "round";
+  ctx.lineJoin = "round";
+
+  if (showAlertMark) {
+    ctx.beginPath();
+    ctx.moveTo(32, 19);
+    ctx.lineTo(32, 36);
+    ctx.stroke();
+    ctx.beginPath();
+    ctx.arc(32, 45, 3.2, 0, Math.PI * 2);
+    ctx.fill();
+  } else {
+    ctx.beginPath();
+    ctx.moveTo(22, 33);
+    ctx.lineTo(29, 40);
+    ctx.lineTo(42, 25);
+    ctx.stroke();
+  }
+
+  return ctx.getImageData(0, 0, size, size);
+}
+
+async function setShieldIconAtProgress(t, showAlertMark) {
+  const small = renderShieldImageData(16, t, showAlertMark);
+  const medium = renderShieldImageData(32, t, showAlertMark);
+  if (small && medium) {
+    await browser.browserAction.setIcon({ imageData: { 16: small, 32: medium } });
+    return;
+  }
+  await browser.browserAction.setIcon({ path: t < 1 ? ICON_ALERT : ICON_NORMAL });
+}
+
 async function updateBadge(settings, _unreadCount, _unreadSeverity) {
   if (!settings.enabled) {
+    if (iconFadeTimer) {
+      clearInterval(iconFadeTimer);
+      iconFadeTimer = null;
+    }
     await browser.browserAction.setIcon({ path: ICON_PAUSED });
     await browser.browserAction.setBadgeText({ text: "OFF" });
     await browser.browserAction.setBadgeBackgroundColor({ color: "#5f6368" });
@@ -127,28 +210,43 @@ async function updateBadge(settings, _unreadCount, _unreadSeverity) {
   }
 
   await browser.browserAction.setBadgeText({ text: "" });
-  if (!iconResetTimer) {
+  if (!iconFadeTimer) {
     await browser.browserAction.setIcon({ path: ICON_NORMAL });
   }
 }
 
-async function flashAlertIcon(settings) {
-  if (iconResetTimer) {
-    clearTimeout(iconResetTimer);
-    iconResetTimer = null;
+async function flashAlertIcon(settings, showAlertMark) {
+  if (iconFadeTimer) {
+    clearInterval(iconFadeTimer);
+    iconFadeTimer = null;
   }
   await browser.browserAction.setBadgeText({ text: "" });
-  await browser.browserAction.setIcon({ path: ICON_ALERT });
-  iconResetTimer = setTimeout(async () => {
-    iconResetTimer = null;
-    try {
-      const state = await getState();
-      await browser.browserAction.setIcon({ path: state.settings.enabled ? ICON_NORMAL : ICON_PAUSED });
-      await browser.browserAction.setBadgeText({ text: state.settings.enabled ? "" : "OFF" });
-    } catch (_error) {
-      await browser.browserAction.setIcon({ path: settings.enabled ? ICON_NORMAL : ICON_PAUSED });
+  await setShieldIconAtProgress(0, showAlertMark);
+
+  const stepMs = Math.round(ICON_FLASH_MS / ICON_FADE_STEPS);
+  let step = 0;
+
+  iconFadeTimer = setInterval(async () => {
+    step += 1;
+    if (step >= ICON_FADE_STEPS) {
+      clearInterval(iconFadeTimer);
+      iconFadeTimer = null;
+      try {
+        const state = await getState();
+        await browser.browserAction.setIcon({ path: state.settings.enabled ? ICON_NORMAL : ICON_PAUSED });
+        await browser.browserAction.setBadgeText({ text: state.settings.enabled ? "" : "OFF" });
+      } catch (_error) {
+        await browser.browserAction.setIcon({ path: settings.enabled ? ICON_NORMAL : ICON_PAUSED });
+      }
+      return;
     }
-  }, ICON_FLASH_MS);
+    const t = step / ICON_FADE_STEPS;
+    try {
+      await setShieldIconAtProgress(t, showAlertMark && t < 0.7);
+    } catch (_error) {
+      // Keep fading even if a single frame fails.
+    }
+  }, stepMs);
 }
 
 async function broadcastToGeminiTabs(message) {
@@ -244,10 +342,12 @@ async function handleReportEvent(rawEvent) {
 
   await browser.storage.local.set({ events, unreadCount, unreadSeverity });
   if (eventSeverity !== "none") {
-    await flashAlertIcon(state.settings);
+    const showAlertMark = event.type !== "reverted";
+    await flashAlertIcon(state.settings, showAlertMark);
   }
 
-  if (state.settings.showNotifications && eventSeverity !== "none") {
+  const suppressAutoNotify = state.settings.autoRevert && (event.type === "reverted" || event.type === "drift");
+  if (!suppressAutoNotify && state.settings.showNotifications && eventSeverity !== "none") {
     try {
       await browser.notifications.create(`gemini-guard-${event.id}`, {
         type: "basic",

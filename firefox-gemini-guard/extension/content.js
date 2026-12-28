@@ -498,7 +498,10 @@ async function emitEvent(type, field, expected, actual, detail) {
   const body = [actual && expected ? `${actual} -> ${expected}` : actual || expected, detail]
     .filter(Boolean)
     .join(" — ");
-  showToast(type, title, body, type === "drift");
+  const suppressAutoToast = settings.autoRevert && (type === "reverted" || type === "drift");
+  if (!suppressAutoToast) {
+    showToast(type, title, body, type === "drift");
+  }
 
   try {
     await browser.runtime.sendMessage({ type: "reportEvent", event });
