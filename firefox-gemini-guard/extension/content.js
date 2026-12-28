@@ -35,7 +35,8 @@ let statusState = {
   menuModel: "",
   thinkingLevel: "",
   lastCheckAt: null,
-  lastOutcome: "idle"
+  lastOutcome: "idle",
+  lastSkipReason: ""
 };
 
 let observer = null;
@@ -200,34 +201,37 @@ function splitModelAndThinking(rawText) {
   return { model: cleaned, thinkingLevel: "" };
 }
 
+function readButtonText(button) {
+  const spans = Array.from(button.querySelectorAll("span"));
+  const parts = [];
+  for (const span of spans) {
+    if (span.getAttribute("aria-hidden") === "true" || span.children.length > 0) {
+      continue;
+    }
+    const text = cleanText(span.textContent);
+    if (text && text !== "keyboard_arrow_down") {
+      parts.push(text);
+    }
+  }
+  return parts.join(" ").trim() || cleanText(button.textContent).replace(/keyboard_arrow_down/gi, "").trim();
+}
+
 function readButtonState(button) {
   if (!button) {
     return { raw: "", model: "", thinkingLevel: "" };
   }
   const ariaLabel = button.getAttribute("aria-label") || "";
   const match = ariaLabel.match(/^selected model:\s*(.+)$/i);
-  let raw = "";
-  if (match && cleanText(match[1])) {
-    raw = cleanText(match[1]);
-  } else {
-    const spans = Array.from(button.querySelectorAll("span"));
-    const parts = [];
-    for (const span of spans) {
-      if (span.getAttribute("aria-hidden") === "true" || span.children.length > 0) {
-        continue;
-      }
-      const text = cleanText(span.textContent);
-      if (text && text !== "keyboard_arrow_down") {
-        parts.push(text);
-      }
-    }
-    raw = parts.join(" ").trim() || cleanText(button.textContent).replace(/keyboard_arrow_down/gi, "").trim();
-  }
-  const parsed = splitModelAndThinking(raw);
+  const ariaParsed = splitModelAndThinking(match ? match[1] : "");
+  const textRaw = readButtonText(button);
+  const textParsed = splitModelAndThinking(textRaw);
+
+  const model = textParsed.model || ariaParsed.model;
+  const thinkingLevel = textParsed.thinkingLevel || ariaParsed.thinkingLevel;
   return {
-    raw,
-    model: parsed.model || raw,
-    thinkingLevel: parsed.thinkingLevel
+    raw: textRaw || (match ? cleanText(match[1]) : ""),
+    model,
+    thinkingLevel
   };
 }
 
@@ -458,13 +462,13 @@ async function sendMeta(meta) {
   }
 }
 
-function scheduleDeferredCheck(delayMs = USER_IDLE_MS + 150) {
+function scheduleDeferredCheck(delayMs = USER_IDLE_MS + 150, verifyMenu = false) {
   if (deferredTimer) {
     window.clearTimeout(deferredTimer);
   }
   deferredTimer = window.setTimeout(() => {
     deferredTimer = null;
-    runCheck({ forceDeep: false, allowOpenMenu: true }).catch(() => {});
+    runCheck({ forceDeep: false, allowOpenMenu: true, verifyMenu }).catch(() => {});
   }, delayMs);
 }
 
@@ -527,11 +531,22 @@ function markRevertAttempt(field, expected, actual) {
 }
 
 function clickElement(el) {
-  el.dispatchEvent(new MouseEvent("pointerdown", { bubbles: true, cancelable: true }));
-  el.dispatchEvent(new MouseEvent("mousedown", { bubbles: true, cancelable: true }));
-  el.dispatchEvent(new MouseEvent("pointerup", { bubbles: true, cancelable: true }));
-  el.dispatchEvent(new MouseEvent("mouseup", { bubbles: true, cancelable: true }));
   el.click();
+}
+
+function clickMenuItem(el) {
+  const inner = el.querySelector("gem-menu-item-content, .label");
+  el.click();
+  if (inner) {
+    // Some Angular menu items attach handlers on the host, others respond better when the inner content is clicked.
+    // Call click() only on host first; fallback is handled by the caller if selection does not change.
+    return inner;
+  }
+  return null;
+}
+
+function logDebug(...args) {
+  console.debug("[Gemini Guard]", ...args);
 }
 
 async function closeModeMenu(button, previousFocus) {
@@ -617,7 +632,7 @@ function collectLevelsFromSubmenu(submenu) {
   return { items, selectedItem, discoveredThinkingLevels };
 }
 
-async function runCheck({ forceDeep = false, allowOpenMenu = false } = {}) {
+async function runCheck({ forceDeep = false, allowOpenMenu = false, verifyMenu = false } = {}) {
   if (isBusy) {
     return { ok: true, summary: "Check already running.", status: statusState };
   }
@@ -646,14 +661,28 @@ async function runCheck({ forceDeep = false, allowOpenMenu = false } = {}) {
 
   const needMenu =
     forceDeep ||
+    verifyMenu ||
     (settings.enabled && (modelLooksWrong || thinkingLooksWrong || thinkingUnknown));
 
   if (!needMenu) {
     statusState.lastOutcome = "ok";
+    statusState.lastSkipReason = "";
     return { ok: true, summary: "Model and thinking level match targets.", status: statusState };
   }
 
   if (!forceDeep && (!allowOpenMenu || !canOpenMenuAutomatically())) {
+    const reason = getModeMenu()
+      ? "menu open"
+      : document.visibilityState !== "visible"
+        ? "tab hidden"
+        : `user active (${Math.round((Date.now() - lastUserActivityAt) / 100) / 10}s ago)`;
+    statusState.lastSkipReason = reason;
+    logDebug("Deferring menu check:", reason, {
+      buttonModel: passive.buttonModel,
+      statusThinking: passive.statusThinking,
+      targetModel: settings.targetModel,
+      targetThinkingLevel: settings.targetThinkingLevel
+    });
     if (settings.enabled && (modelLooksWrong || thinkingLooksWrong) && !settings.autoRevert) {
       statusState.lastOutcome = "drift";
       if (modelLooksWrong) {
@@ -668,25 +697,28 @@ async function runCheck({ forceDeep = false, allowOpenMenu = false } = {}) {
           "Report-only mode."
         );
       }
-    } else if (settings.enabled && allowOpenMenu && (modelLooksWrong || thinkingLooksWrong)) {
-      const remainingIdle = Math.max(300, USER_IDLE_MS - (Date.now() - lastUserActivityAt) + 150);
-      scheduleDeferredCheck(remainingIdle);
+    } else if (settings.enabled && allowOpenMenu && (verifyMenu || modelLooksWrong || thinkingLooksWrong || thinkingUnknown)) {
+      const remainingIdle = Math.max(400, USER_IDLE_MS - (Date.now() - lastUserActivityAt) + 200);
+      scheduleDeferredCheck(remainingIdle, verifyMenu);
     }
-    return { ok: true, summary: "Passive check finished.", status: statusState };
+    return { ok: true, summary: `Deferred (${reason}).`, status: statusState };
   }
 
   if (!forceDeep) {
     if (modelLooksWrong && isOnRevertCooldown("model", settings.targetModel, passive.buttonModel)) {
+      statusState.lastSkipReason = "model cooldown";
       return { ok: true, summary: "Cooling down after recent model check.", status: statusState };
     }
     if (
       thinkingLooksWrong &&
       isOnRevertCooldown("thinkingLevel", settings.targetThinkingLevel, passive.statusThinking)
     ) {
+      statusState.lastSkipReason = "thinking cooldown";
       return { ok: true, summary: "Cooling down after recent thinking-level check.", status: statusState };
     }
   }
 
+  statusState.lastSkipReason = "";
   isBusy = true;
   const previousFocus = document.activeElement;
   const menuWasOpen = Boolean(getModeMenu());
@@ -854,8 +886,8 @@ async function runCheck({ forceDeep = false, allowOpenMenu = false } = {}) {
             } else {
               markRevertAttempt("thinkingLevel", settings.targetThinkingLevel, currentLevel);
               const targetLabel = getItemLabel(targetItem);
-              clickElement(targetItem);
-              const confirmed = await waitFor(() => {
+              const innerFallback = clickMenuItem(targetItem);
+              const checkThinkingConfirmed = () => {
                 const liveMenu = getModeMenu();
                 const liveSub = liveMenu ? getThinkingSubmenu(liveMenu) : null;
                 if (liveSub) {
@@ -872,7 +904,13 @@ async function runCheck({ forceDeep = false, allowOpenMenu = false } = {}) {
                 const statusEl = getStatusElement(liveBtn);
                 const parsed = parseStatusText(statusEl ? statusEl.textContent : "", btnState.model);
                 return Boolean(parsed.thinkingLevel && thinkingMatches(targetLabel, parsed.thinkingLevel));
-              }, 1600);
+              };
+              let confirmed = await waitFor(checkThinkingConfirmed, 900);
+              if (!confirmed && innerFallback && document.contains(innerFallback)) {
+                logDebug("Retrying click on inner thinking-level element");
+                innerFallback.click();
+                confirmed = await waitFor(checkThinkingConfirmed, 900);
+              }
 
               if (confirmed) {
                 statusState.thinkingLevel = targetLabel;
@@ -962,10 +1000,21 @@ function inspectDomSnapshot() {
           testId: button.getAttribute("data-test-id"),
           ariaLabel: button.getAttribute("aria-label"),
           ariaExpanded: button.getAttribute("aria-expanded"),
-          text: cleanText(button.textContent)
+          text: cleanText(button.textContent),
+          parsedState: readButtonState(button)
         }
       : null,
     statusText: statusEl ? cleanText(statusEl.textContent) : null,
+    guardStatus: Object.assign({}, statusState),
+    settingsSnapshot: {
+      enabled: settings.enabled,
+      guardModel: settings.guardModel,
+      guardThinkingLevel: settings.guardThinkingLevel,
+      autoRevert: settings.autoRevert,
+      targetModel: settings.targetModel,
+      targetThinkingLevel: settings.targetThinkingLevel,
+      deepCheckIntervalSec: settings.deepCheckIntervalSec
+    },
     menuOpen: Boolean(menu),
     menuId: menu ? menu.id : null,
     menuItems: menu ? getMainModelItems(menu).map(describeMenuItem) : [],
@@ -977,13 +1026,13 @@ function inspectDomSnapshot() {
   };
 }
 
-function scheduleCheck({ forceDeep = false, allowOpenMenu = true, delayMs = CHECK_DEBOUNCE_MS } = {}) {
+function scheduleCheck({ forceDeep = false, allowOpenMenu = true, verifyMenu = false, delayMs = CHECK_DEBOUNCE_MS } = {}) {
   if (debounceTimer) {
     window.clearTimeout(debounceTimer);
   }
   debounceTimer = window.setTimeout(() => {
     debounceTimer = null;
-    runCheck({ forceDeep, allowOpenMenu }).catch(() => {});
+    runCheck({ forceDeep, allowOpenMenu, verifyMenu }).catch(() => {});
   }, delayMs);
 }
 
@@ -999,10 +1048,10 @@ function setupInterval() {
     if (location.href !== lastUrl) {
       lastUrl = location.href;
       statusState.menuModel = "";
-      scheduleCheck({ forceDeep: false, allowOpenMenu: true, delayMs: 800 });
+      scheduleCheck({ forceDeep: false, allowOpenMenu: true, verifyMenu: true, delayMs: 800 });
       return;
     }
-    runCheck({ forceDeep: false, allowOpenMenu: true }).catch(() => {});
+    runCheck({ forceDeep: false, allowOpenMenu: true, verifyMenu: true }).catch(() => {});
   }, settings.deepCheckIntervalSec * 1000);
 }
 
@@ -1017,7 +1066,7 @@ function startObserver() {
     if (location.href !== lastUrl) {
       lastUrl = location.href;
       statusState.menuModel = "";
-      scheduleCheck({ forceDeep: false, allowOpenMenu: true, delayMs: 800 });
+      scheduleCheck({ forceDeep: false, allowOpenMenu: true, verifyMenu: true, delayMs: 800 });
       return;
     }
     const button = getPickerButton();
@@ -1046,12 +1095,15 @@ function startObserver() {
 }
 
 function attachActivityListeners() {
-  const markActive = () => {
+  const markActive = (event) => {
+    if (event && event.isTrusted === false) {
+      return;
+    }
     lastUserActivityAt = Date.now();
   };
   document.addEventListener("pointerdown", markActive, true);
   document.addEventListener("keydown", (event) => {
-    markActive();
+    markActive(event);
     if (event.key === "Enter" && !event.shiftKey) {
       const target = event.target;
       if (target && target.closest && target.closest(PROMPT_INPUT_SELECTOR)) {
@@ -1059,12 +1111,20 @@ function attachActivityListeners() {
           window.clearTimeout(submitTimer);
         }
         submitTimer = window.setTimeout(() => {
-          runCheck({ forceDeep: false, allowOpenMenu: true }).catch(() => {});
+          runCheck({ forceDeep: false, allowOpenMenu: true, verifyMenu: true }).catch(() => {});
         }, SUBMIT_CHECK_DELAY_MS);
       }
     }
   }, true);
 }
+
+browser.storage.onChanged.addListener((changes, areaName) => {
+  if (areaName !== "local" || !changes.settings || !changes.settings.newValue) {
+    return;
+  }
+  settings = Object.assign({}, settings, changes.settings.newValue);
+  setupInterval();
+});
 
 browser.runtime.onMessage.addListener((message) => {
   if (!message || typeof message.type !== "string") {
@@ -1084,7 +1144,7 @@ browser.runtime.onMessage.addListener((message) => {
     settings = Object.assign({}, settings, message.settings || {});
     setupInterval();
     if (settings.enabled) {
-      scheduleCheck({ forceDeep: false, allowOpenMenu: true, delayMs: 300 });
+      scheduleCheck({ forceDeep: false, allowOpenMenu: true, verifyMenu: true, delayMs: 300 });
     } else {
       statusState.lastOutcome = "paused";
     }
@@ -1105,7 +1165,7 @@ async function init() {
   attachActivityListeners();
   startObserver();
   setupInterval();
-  scheduleCheck({ forceDeep: false, allowOpenMenu: true, delayMs: 1200 });
+  scheduleCheck({ forceDeep: false, allowOpenMenu: true, verifyMenu: true, delayMs: 1200 });
 }
 
 init();
