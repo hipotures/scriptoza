@@ -14,10 +14,11 @@ let settings = {
   enabled: true,
   guardModel: true,
   guardThinkingLevel: true,
+  autoRevert: false,
   targetModel: "",
   targetThinkingLevel: "",
   showToast: true,
-  showNotifications: true,
+  showNotifications: false,
   modelAliases: {},
   modeIdMap: {
     "8c46e95b1a07cecc": "Auto",
@@ -638,6 +639,12 @@ async function runPassiveCheck() {
 
   if (modelMismatch) {
     const observed = observedMenuModel || btnState.model || "unknown";
+    if (settings.autoRevert) {
+      window.setTimeout(() => {
+        runManualFix({ source: "auto" }).catch(() => {});
+      }, 150);
+      return;
+    }
     await emitEvent(
       "drift",
       "model",
@@ -647,6 +654,12 @@ async function runPassiveCheck() {
     );
   }
   if (thinkingMismatch) {
+    if (settings.autoRevert) {
+      window.setTimeout(() => {
+        runManualFix({ source: "auto" }).catch(() => {});
+      }, 150);
+      return;
+    }
     const sourceNote =
       thinkingSource === "submenu"
         ? "Detected in open Thinking level submenu."
@@ -701,10 +714,18 @@ async function openThinkingSubmenu(menu) {
   return submenu;
 }
 
-// Explicit user-initiated check and restore (only called from popup button or toast "Fix now").
-async function runManualFix() {
+let lastAutoRevertAt = 0;
+
+// Restores target via menu; invoked manually (popup/toast) or on confirmed drift when autoRevert is enabled.
+async function runManualFix({ source = "manual" } = {}) {
   if (isBusy) {
     return { ok: true, summary: "Check already running.", status: statusState };
+  }
+  if (source === "auto" && Date.now() - lastAutoRevertAt < 5000) {
+    return { ok: true, summary: "Auto-revert cooldown active.", status: statusState };
+  }
+  if (source === "auto") {
+    lastAutoRevertAt = Date.now();
   }
 
   const button = getPickerButton();
@@ -1058,6 +1079,14 @@ browser.runtime.onMessage.addListener((message) => {
       } else {
         statusState.lastOutcome = "ok";
       }
+    }
+    return Promise.resolve({ ok: true });
+  }
+  if (message.type === "autoRevertDrift") {
+    if (settings.enabled && settings.autoRevert) {
+      window.setTimeout(() => {
+        runManualFix({ source: "auto" }).catch(() => {});
+      }, 150);
     }
     return Promise.resolve({ ok: true });
   }

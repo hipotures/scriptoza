@@ -56,6 +56,7 @@ function populateSettings(settings) {
   byId("targetThinkingLevel").value = settings.targetThinkingLevel || "";
   byId("guardModel").checked = Boolean(settings.guardModel);
   byId("guardThinkingLevel").checked = Boolean(settings.guardThinkingLevel);
+  byId("autoRevert").checked = Boolean(settings.autoRevert);
   byId("showToast").checked = Boolean(settings.showToast);
   byId("showNotifications").checked = Boolean(settings.showNotifications);
 
@@ -214,6 +215,7 @@ function readFormPatch() {
     targetThinkingLevel: byId("targetThinkingLevel").value.trim(),
     guardModel: byId("guardModel").checked,
     guardThinkingLevel: byId("guardThinkingLevel").checked,
+    autoRevert: byId("autoRevert").checked,
     showToast: byId("showToast").checked,
     showNotifications: byId("showNotifications").checked
   };
@@ -250,7 +252,7 @@ async function init() {
     savePatch({ enabled }, enabled ? "Passive monitoring enabled." : "Monitoring paused.");
   });
 
-  for (const checkboxId of ["guardModel", "guardThinkingLevel", "showToast", "showNotifications"]) {
+  for (const checkboxId of ["guardModel", "guardThinkingLevel", "autoRevert", "showToast", "showNotifications"]) {
     byId(checkboxId).addEventListener("change", () => {
       savePatch(readFormPatch(), "Option saved.");
     });

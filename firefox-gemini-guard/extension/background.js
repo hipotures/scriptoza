@@ -8,6 +8,7 @@ const DEFAULT_SETTINGS = {
   enabled: true,
   guardModel: true,
   guardThinkingLevel: true,
+  autoRevert: false,
   targetModel: "",
   targetThinkingLevel: "",
   showToast: true,
@@ -477,7 +478,7 @@ async function handleOutgoingGeminiRequest(details) {
         if (eventResult.ok && !eventResult.deduplicated && typeof details.tabId === "number" && details.tabId >= 0) {
           try {
             await browser.tabs.sendMessage(details.tabId, {
-              type: "showDriftToast",
+              type: state.settings.autoRevert ? "autoRevertDrift" : "showDriftToast",
               field: "thinkingLevel",
               expected: state.settings.targetThinkingLevel,
               actual: thinking.label,
@@ -523,7 +524,7 @@ async function handleOutgoingGeminiRequest(details) {
     if (eventResult.ok && !eventResult.deduplicated && typeof details.tabId === "number" && details.tabId >= 0) {
       try {
         await browser.tabs.sendMessage(details.tabId, {
-          type: "showDriftToast",
+          type: state.settings.autoRevert ? "autoRevertDrift" : "showDriftToast",
           field: "model",
           expected: state.settings.targetModel,
           actual: observedLabel,
