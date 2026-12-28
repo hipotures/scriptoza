@@ -620,7 +620,6 @@ async function runPassiveCheck() {
   const signature = [
     observedMenuModel || btnState.model,
     observedThinking,
-    thinkingSource,
     modelMismatch ? "M" : "",
     thinkingMismatch ? "T" : ""
   ].join("|");
@@ -1050,6 +1049,12 @@ browser.runtime.onMessage.addListener((message) => {
         !thinkingMatches(settings.targetThinkingLevel, statusState.thinkingLevel)
       ) {
         statusState.lastOutcome = "drift";
+        lastObservedSignature = [
+          statusState.menuModel || statusState.buttonModel,
+          statusState.thinkingLevel,
+          "",
+          "T"
+        ].join("|");
       } else {
         statusState.lastOutcome = "ok";
       }

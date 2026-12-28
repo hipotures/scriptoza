@@ -11,7 +11,7 @@ const DEFAULT_SETTINGS = {
   targetModel: "",
   targetThinkingLevel: "",
   showToast: true,
-  showNotifications: true,
+  showNotifications: false,
   modelAliases: {},
   modeIdMap: {
     "8c46e95b1a07cecc": "Auto",
@@ -190,8 +190,7 @@ function buildDedupeKey(event) {
     event.type || "",
     event.field || "",
     event.expected || "",
-    event.actual || "",
-    event.detail || ""
+    event.actual || ""
   ].join("|");
 }
 
